@@ -30,11 +30,14 @@ class NetworkWatcher(idle_watcher.IdleWatcher):
         self.context = pyudev.Context()
         self.monitor = pyudev.Monitor.from_netlink(self.context)
         self.monitor.filter_by("net")
+        # start before listing the devices, to not miss any change
+        self.monitor.start()
+
+        # stays set if a change happens while nobody waits for it
+        self.state_changed = asyncio.Event()
 
         self.devices = set()
         self.init_device_list()
-
-        self.wait_future = None
 
     async def wait_for_state_change(self):
         """
@@ -44,17 +47,16 @@ class NetworkWatcher(idle_watcher.IdleWatcher):
 
         :return: None
         """
-        self.wait_future = asyncio.Future()
-        self.monitor.start()
-        asyncio.get_event_loop().add_reader(
-            self.monitor.fileno(), self.device_event)
+        loop = asyncio.get_running_loop()
+        loop.add_reader(self.monitor.fileno(), self.device_event)
 
         try:
-            await self.wait_future
+            await self.state_changed.wait()
         except asyncio.CancelledError:
-            self.wait_future.cancel()
-
-        asyncio.get_event_loop().remove_reader(self.monitor.fileno())
+            return
+        finally:
+            loop.remove_reader(self.monitor.fileno())
+        self.state_changed.clear()
 
     def is_idle(self):
         """
@@ -71,25 +73,20 @@ class NetworkWatcher(idle_watcher.IdleWatcher):
     def init_device_list(self):
         dev_list = self.context.list_devices().match_subsystem('net')
         for dev in dev_list:
-            self.devices.add(dev.sys_name)
+            if dev.sys_name.startswith('vif'):
+                self.devices.add(dev.sys_name)
 
     def device_event(self):
-        flag_for_end = False
+        dev = self.monitor.poll(timeout=0)
 
-        dev = self.monitor.poll()
-
-        if not dev.sys_name.startswith('vif'):
+        if dev is None or not dev.sys_name.startswith('vif'):
             return
 
         if dev.action == 'add':
-            self.devices.add(dev.sys_name)
-            if len(self.devices) == 1:
-                flag_for_end = True
-        elif dev.action == 'remove':
-            self.devices.remove(dev.sys_name)
             if not self.devices:
-                flag_for_end = True
-
-        if flag_for_end and self.wait_future:
-            self.wait_future.set_result(True)
-            self.wait_future = None
+                self.state_changed.set()
+            self.devices.add(dev.sys_name)
+        elif dev.action == 'remove' and dev.sys_name in self.devices:
+            self.devices.discard(dev.sys_name)
+            if not self.devices:
+                self.state_changed.set()

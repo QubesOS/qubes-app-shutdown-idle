@@ -62,42 +62,65 @@ class IdlenessMonitor(object):
         If no, watching for state changes resumes.
         If yes, watching resumes with a timeout given by TIMEOUT_SECONDS; if
         timeout is exceeded without any state change events, the function
-        returns.
+        returns. Any state change restarts the timeout, even if all watchers
+        are idle again by the time they are checked.
 
         :return: None
         """
-        count_idleness = 0
+        loop = asyncio.get_running_loop()
+        idle_since = None
 
         while True:
             if not self.watchers:
                 self.watch_the_watchers = asyncio.Future()
                 await self.watch_the_watchers
+
+            if not all(w.is_idle() for w in self.watchers):
+                idle_since = None
+            elif idle_since is None:
+                idle_since = loop.time()
+
+            # If not idle, wait with a timeout too, to avoid possible watcher
+            # bugs
+            timeout = TIMEOUT_SECONDS
+            if idle_since is not None:
+                timeout -= loop.time() - idle_since
+                if timeout <= 0:
+                    return
+
             tasks = []
             for w in self.watchers:
                 tasks.append(asyncio.create_task(w.wait_for_state_change()))
 
-            # Wait is with a timeout, to avoid possible watcher bugs
-            wait_for_change_with_timeout = asyncio.wait(
+            done, pending = await asyncio.wait(
                 tasks,
                 return_when=asyncio.FIRST_COMPLETED,
-                timeout=TIMEOUT_SECONDS)
-
-            # noinspection PyTupleAssignmentBalance
-            done, pending = await wait_for_change_with_timeout
+                timeout=timeout)
 
             for task in pending:
                 task.cancel()
                 await task
 
-            all_idle = all(w.is_idle() for w in self.watchers)
+            for task in done:
+                # raise the exception if the watcher failed
+                task.result()
 
-            if all_idle:
-                count_idleness += 1
-            else:
-                count_idleness = 0
+            if done:
+                idle_since = None
 
-            if count_idleness > 1:
-                return
+
+async def wait_until_idle():
+    """
+    Load the watchers and wait until the VM is idle for TIMEOUT_SECONDS.
+
+    The watchers register file descriptors in the current event loop when they
+    are created, so this must happen in the loop that runs the monitor.
+
+    :return: None
+    """
+    monitor = IdlenessMonitor()
+    monitor.load_watchers()
+    await monitor.monitor_idleness()
 
 
 def main():
@@ -110,13 +133,7 @@ def main():
     if not os.path.exists('/var/run/qubes-service/shutdown-idle'):
         return
 
-    # Initialize event loop for Python 3.14 compatibility
-    asyncio.set_event_loop(asyncio.new_event_loop())
-
-    monitor = IdlenessMonitor()
-    monitor.load_watchers()
-
-    asyncio.run(monitor.monitor_idleness())
+    asyncio.run(wait_until_idle())
 
     try:
         subprocess.run(['systemctl', 'poweroff'], check=True)
