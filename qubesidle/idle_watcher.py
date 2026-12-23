@@ -31,8 +31,9 @@ class IdleWatcher(abc.ABC):
         """
         Coroutine that watches for VM state changes. It must return whenever VM
         idleness state changes (whether the change is from idle to busy or from
-        busy to idle).  Must handle asyncio.CancelledError gracefully - it means
-        a timer ran out or another watcher reported a state change.
+        busy to idle). If the state changed since the previous call, it must
+        return immediately.  Must handle asyncio.CancelledError gracefully - it
+        means a timer ran out or another watcher reported a state change.
 
         :return: None
         """

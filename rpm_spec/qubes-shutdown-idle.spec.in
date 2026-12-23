@@ -64,6 +64,7 @@ rm -rf $RPM_BUILD_ROOT
 %{python3_sitelib}/qubesidle/network_watcher.py
 %{python3_sitelib}/qubesidle/idleness_monitor.py
 %{python3_sitelib}/qubesidle/tests_idleness_monitor.py
+%{python3_sitelib}/qubesidle/tests_watchers.py
 %dir %{python3_sitelib}/qubesidle/__pycache__
 %{python3_sitelib}/qubesidle/__pycache__/*
 %dir %{python3_sitelib}/qubesidle-*.egg-info

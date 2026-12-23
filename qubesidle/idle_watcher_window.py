@@ -51,9 +51,9 @@ class IdleWatcher(idle_watcher.IdleWatcher):
 
         self.windows = set()
 
-        # an asyncio.Future used to communicate between wait_for_state_
-        # change and read_events
-        self.wait_future = None
+        # used to communicate between wait_for_state_change and read_events;
+        # stays set if a change happens while nobody waits for it
+        self.state_changed = asyncio.Event()
 
         file_descriptor = self.conn.get_file_descriptor()
         loop = asyncio.get_event_loop()
@@ -94,39 +94,37 @@ class IdleWatcher(idle_watcher.IdleWatcher):
 
         :return: None
         """
-        self.wait_future = asyncio.Future()
+        # xcb may have already read events from the socket while waiting for a
+        # reply in is_idle(), in which case the event loop won't report them
+        self.read_events()
 
         try:
-            await self.wait_future
+            await self.state_changed.wait()
         except asyncio.CancelledError:
-            self.wait_future.cancel()
-        return
+            return
+        self.state_changed.clear()
 
     def read_events(self):
         """
         Reports a change in mapped/unmapped X windows via setting
-        self.wait_future to done. To avoid unnecessary traffic, this function
+        self.state_changed. To avoid unnecessary traffic, this function
         reports only when the last window is unampped or, conversely, a window
         is mapped when no windows were mapped before.
 
         :return: None
         """
-        flag_for_end = False
         for ev in iter(self.conn.poll_for_event, None):
             if ev.window == self.qubes_window_id:
                 continue
             if isinstance(ev, xproto.MapNotifyEvent):
                 if not self.windows:
-                    flag_for_end = True
+                    self.state_changed.set()
                 self.windows.add(ev.window)
             elif isinstance(ev, xproto.UnmapNotifyEvent) and \
                     ev.window in self.windows:
                 self.windows.discard(ev.window)
                 if not self.windows:
-                    flag_for_end = True
-
-        if flag_for_end:
-                self.wait_future.set_result(True)
+                    self.state_changed.set()
 
     def is_idle(self):
         """
